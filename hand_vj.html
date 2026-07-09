@@ -8,10 +8,34 @@
 * { margin: 0; padding: 0; box-sizing: border-box; }
 body { background: #000; overflow: hidden; height: 100vh; font-family: sans-serif; }
 
-#container { position: relative; width: 100vw; height: 100vh; }
-#webcam { position: absolute; top: 0; left: 0; width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); opacity: 0; }
-#overlay { position: absolute; top: 0; left: 0; width: 100%; height: 100%; }
-#fx { position: absolute; top: 0; left: 0; width: 100%; height: 100%; }
+#main { display: flex; width: 100vw; height: 100vh; }
+
+.panel {
+  position: relative;
+  flex: 1;
+  height: 100%;
+  overflow: hidden;
+  border-right: 1px solid rgba(167,139,250,0.3);
+}
+.panel:last-child { border-right: none; }
+
+.panel-label {
+  position: absolute; top: 10px; left: 50%; transform: translateX(-50%);
+  font-size: 12px; font-weight: 600; letter-spacing: 0.5px;
+  color: rgba(255,255,255,0.6);
+  background: rgba(0,0,0,0.5);
+  padding: 4px 14px; border-radius: 12px;
+  z-index: 20; pointer-events: none;
+}
+
+/* LEFT PANEL — raw tracking */
+#webcam-left { position: absolute; top: 0; left: 0; width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); z-index: 1; }
+#overlay-left { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; z-index: 2; }
+
+/* RIGHT PANEL — VJ effects */
+#webcam-right { position: absolute; top: 0; left: 0; width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); z-index: 1; }
+#fx { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; z-index: 2; }
+#overlay-right { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; z-index: 3; }
 
 #ui {
   position: fixed; bottom: 0; left: 0; right: 0;
@@ -50,7 +74,7 @@ input[type=range] { width: 80px; accent-color: #a78bfa; cursor: pointer; }
   border: 0.5px solid rgba(167,139,250,0.4);
   color: rgba(255,255,255,0.7); font-size: 13px;
   padding: 8px 20px; border-radius: 20px;
-  z-index: 10; transition: opacity 1s;
+  z-index: 30; transition: opacity 1s;
 }
 </style>
 </head>
@@ -64,10 +88,21 @@ input[type=range] { width: 80px; accent-color: #a78bfa; cursor: pointer; }
 
 <div id="hint">✋ Show your hands to the camera — move to control visuals</div>
 
-<div id="container">
-  <video id="webcam" autoplay muted playsinline></video>
-  <canvas id="overlay"></canvas>
-  <canvas id="fx"></canvas>
+<div id="main">
+  <!-- LEFT: raw camera + skeleton only -->
+  <div class="panel" id="panel-left">
+    <div class="panel-label">LIVE DETECTION</div>
+    <video id="webcam-left" autoplay muted playsinline></video>
+    <canvas id="overlay-left"></canvas>
+  </div>
+
+  <!-- RIGHT: VJ effects -->
+  <div class="panel" id="panel-right">
+    <div class="panel-label">ACTION / EFFECTS</div>
+    <video id="webcam-right" autoplay muted playsinline></video>
+    <canvas id="fx"></canvas>
+    <canvas id="overlay-right"></canvas>
+  </div>
 </div>
 
 <div id="ui">
@@ -86,23 +121,33 @@ input[type=range] { width: 80px; accent-color: #a78bfa; cursor: pointer; }
 <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
 
 <script>
-const video   = document.getElementById('webcam');
-const overlay = document.getElementById('overlay');
-const fxCanvas= document.getElementById('fx');
-const oc      = overlay.getContext('2d');
-const fc      = fxCanvas.getContext('2d');
+// Two video elements (left = raw detection, right = effects), both fed by the SAME camera stream.
+const videoLeft  = document.getElementById('webcam-left');
+const videoRight = document.getElementById('webcam-right');
+
+const overlayLeft  = document.getElementById('overlay-left');
+const overlayRight = document.getElementById('overlay-right');
+const fxCanvas      = document.getElementById('fx');
+
+const ocL = overlayLeft.getContext('2d');
+const ocR = overlayRight.getContext('2d');
+const fc  = fxCanvas.getContext('2d');
+
 const statusEl= document.getElementById('status');
 const loadEl  = document.getElementById('loading');
 const loadSt  = document.getElementById('load-status');
 const hintEl  = document.getElementById('hint');
 
-let W, H;
+let W, H; // each panel's own width/height (panels are equal size, so shared)
 function resize() {
-  W = overlay.width = fxCanvas.width = window.innerWidth;
-  H = overlay.height= fxCanvas.height= window.innerHeight;
+  const panelLeft = document.getElementById('panel-left');
+  W = panelLeft.clientWidth;
+  H = panelLeft.clientHeight;
+  overlayLeft.width  = W; overlayLeft.height  = H;
+  overlayRight.width = W; overlayRight.height = H;
+  fxCanvas.width      = W; fxCanvas.height      = H;
+  paintCanvas.width   = W; paintCanvas.height   = H;
 }
-resize();
-window.addEventListener('resize', resize);
 
 // Controls
 let hueBase = 280, glowAmt = 18, pCount = 4, camOpacity = 0.55;
@@ -111,36 +156,44 @@ document.getElementById('glow').addEventListener('input', e => glowAmt = +e.targ
 document.getElementById('p-count').addEventListener('input', e => pCount = +e.target.value);
 document.getElementById('cam-op').addEventListener('input', e => {
   camOpacity = +e.target.value;
-  video.style.opacity = camOpacity;
+  videoRight.style.opacity = camOpacity;
 });
 
 // Mode
 let mode = 0;
-const modes = ['Particles', 'Paint', 'Web', 'Ripple', 'Explode'];
+const modes = ['Particles', 'Paint', 'Web', 'Ripple', 'Explode', 'Hearts & Flowers'];
 const modeTag = document.getElementById('mode-tag');
 document.getElementById('mode-btn').addEventListener('click', () => {
   mode = (mode+1) % modes.length;
   modeTag.textContent = modes[mode];
   particles = [];
   ripples = [];
-  paintCanvas.getContext('2d').clearRect(0,0,W,H);
+  blooms = [];
+  pc.clearRect(0,0,W,H);
 });
 
-// Paint canvas (persistent)
+// Paint canvas (persistent, off-screen)
 const paintCanvas = document.createElement('canvas');
-paintCanvas.width = W; paintCanvas.height = H;
 const pc = paintCanvas.getContext('2d');
 
-// Particles
+// Particles / state
 let particles = [];
 let ripples = [];
-let handPoints = []; // array of {x,y} for each visible landmark
-let fingertips = []; // just fingertip points [4,8,12,16,20]
-let palmCenter = null;
-let lastFingertips = [];
+let blooms = []; // hearts & flowers mode
+let allHandsPoints = []; // array of hands; each hand is an array of 21 {x,y} landmarks
+let fingertips = []; // flattened fingertips across ALL detected hands
+let palmCenters = []; // one palm center per detected hand
 let time = 0;
 
-// FINGERTIP indices in MediaPipe
+// --- Stale-detection watchdog ---
+let lastDetectionTime = 0;
+const STALE_TIMEOUT_MS = 350;
+
+// --- False-positive guard ---
+const MIN_HANDEDNESS_SCORE = 0.8;
+const CONFIRM_FRAMES = 2;
+let pendingHandFrames = 0;
+
 const TIP_IDS = [4, 8, 12, 16, 20];
 const JOINT_CONNECTIONS = [
   [0,1],[1,2],[2,3],[3,4],
@@ -181,20 +234,102 @@ function updateParticles() {
   });
 }
 
+// ---- Hearts & Flowers mode ----
+function spawnBlooms(x, y, hue, count) {
+  for (let i = 0; i < count; i++) {
+    const angle = -Math.PI/2 + (Math.random()-0.5) * 1.4; // mostly upward
+    const speed = 0.6 + Math.random() * 1.6;
+    blooms.push({
+      x, y,
+      vx: Math.cos(angle) * speed,
+      vy: Math.sin(angle) * speed,
+      life: 1,
+      decay: 0.006 + Math.random() * 0.01,
+      size: 10 + Math.random() * 14,
+      hue: hue + (Math.random()-0.5)*50,
+      rotation: Math.random() * Math.PI * 2,
+      spin: (Math.random()-0.5) * 0.06,
+      sway: Math.random() * Math.PI * 2,
+      swaySpeed: 0.03 + Math.random()*0.04,
+      kind: Math.random() < 0.5 ? 'heart' : 'flower'
+    });
+  }
+}
+
+function updateBlooms() {
+  blooms = blooms.filter(b => b.life > 0);
+  blooms.forEach(b => {
+    b.sway += b.swaySpeed;
+    b.x += b.vx + Math.sin(b.sway) * 0.6;
+    b.y += b.vy;
+    b.vy *= 0.985; // ease the rise
+    b.rotation += b.spin;
+    b.life -= b.decay;
+  });
+}
+
+function drawHeart(ctx, x, y, size, rotation, hue, alpha) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(rotation);
+  ctx.beginPath();
+  const s = size / 16;
+  ctx.moveTo(0, 4*s);
+  ctx.bezierCurveTo(-8*s, -4*s, -16*s, 6*s, 0, 14*s);
+  ctx.bezierCurveTo(16*s, 6*s, 8*s, -4*s, 0, 4*s);
+  ctx.closePath();
+  ctx.fillStyle = `hsla(${hue},85%,68%,${alpha})`;
+  ctx.shadowBlur = glowAmt;
+  ctx.shadowColor = `hsl(${hue},100%,75%)`;
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawFlower(ctx, x, y, size, rotation, hue, alpha) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(rotation);
+  const petals = 5;
+  const r = size / 2;
+  for (let i = 0; i < petals; i++) {
+    const a = (i / petals) * Math.PI * 2;
+    ctx.beginPath();
+    ctx.ellipse(Math.cos(a)*r*0.55, Math.sin(a)*r*0.55, r*0.55, r*0.32, a, 0, Math.PI*2);
+    ctx.fillStyle = `hsla(${hue},85%,70%,${alpha})`;
+    ctx.shadowBlur = glowAmt * 0.7;
+    ctx.shadowColor = `hsl(${hue},100%,75%)`;
+    ctx.fill();
+  }
+  ctx.beginPath();
+  ctx.arc(0, 0, r*0.32, 0, Math.PI*2);
+  ctx.fillStyle = `hsla(45,90%,70%,${alpha})`;
+  ctx.shadowBlur = 0;
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawBlooms(ctx) {
+  blooms.forEach(b => {
+    const alpha = Math.max(0, b.life);
+    if (b.kind === 'heart') {
+      drawHeart(ctx, b.x, b.y, b.size, b.rotation, b.hue, alpha);
+    } else {
+      drawFlower(ctx, b.x, b.y, b.size, b.rotation, b.hue, alpha);
+    }
+  });
+}
+
+// ---- RIGHT PANEL: VJ effects (drawn on #fx) ----
 function drawFX() {
-  // Fade
   fc.fillStyle = 'rgba(0,0,0,0.18)';
   fc.fillRect(0,0,W,H);
 
   if (mode === 1) {
-    // Paint mode — draw persistent on paintCanvas
     fc.drawImage(paintCanvas, 0, 0);
   }
 
-  // Draw particles
   if (mode === 0 || mode === 4) {
     particles.forEach(p => {
-      // Trail
       if (p.trail.length > 1) {
         fc.beginPath();
         fc.moveTo(p.trail[0].x, p.trail[0].y);
@@ -203,10 +338,9 @@ function drawFX() {
         fc.lineWidth = p.size * 0.5;
         fc.stroke();
       }
-      // Dot
       fc.beginPath();
-      fc.arc(p.x, p.y, p.size * p.life, 0, Math.PI*2);
-      fc.fillStyle = `hsla(${p.hue},90%,70%,${p.life})`;
+      fc.arc(p.x, p.y, Math.max(0, p.size * p.life), 0, Math.PI*2);
+      fc.fillStyle = `hsla(${p.hue},90%,70%,${Math.max(0, p.life)})`;
       fc.shadowBlur = glowAmt;
       fc.shadowColor = `hsl(${p.hue},100%,70%)`;
       fc.fill();
@@ -214,16 +348,16 @@ function drawFX() {
     fc.shadowBlur = 0;
   }
 
-  // Ripple mode
   if (mode === 3) {
     ripples = ripples.filter(r => r.life > 0);
     ripples.forEach(r => {
       r.radius += 4;
       r.life   -= 0.015;
+      const life = Math.max(0, r.life);
       fc.beginPath();
-      fc.arc(r.x, r.y, r.radius, 0, Math.PI*2);
-      fc.strokeStyle = `hsla(${r.hue},85%,65%,${r.life})`;
-      fc.lineWidth = 2 + r.life*3;
+      fc.arc(r.x, r.y, Math.max(0, r.radius), 0, Math.PI*2);
+      fc.strokeStyle = `hsla(${r.hue},85%,65%,${life})`;
+      fc.lineWidth = Math.max(0.1, 2 + life*3);
       fc.shadowBlur = glowAmt;
       fc.shadowColor = `hsl(${r.hue},100%,70%)`;
       fc.stroke();
@@ -231,7 +365,6 @@ function drawFX() {
     });
   }
 
-  // Web mode — connect fingertips to each other
   if (mode === 2 && fingertips.length > 0) {
     for (let i = 0; i < fingertips.length; i++) {
       for (let j = i+1; j < fingertips.length; j++) {
@@ -252,19 +385,18 @@ function drawFX() {
         }
       }
     }
-    // Connect to palm
-    if (palmCenter) {
+    if (palmCenters.length > 0) {
       fingertips.forEach((ft, i) => {
+        const palm = palmCenters[Math.floor(i / 5)] || palmCenters[0];
         const hue = (hueBase + i*25 + time*8) % 360;
         fc.beginPath();
-        fc.moveTo(palmCenter.x, palmCenter.y);
+        fc.moveTo(palm.x, palm.y);
         fc.lineTo(ft.x, ft.y);
         fc.strokeStyle = `hsla(${hue},80%,60%,0.4)`;
         fc.lineWidth = 1;
         fc.stroke();
       });
     }
-    // Draw fingertip orbs
     fingertips.forEach((ft, i) => {
       const hue = (hueBase + i*35 + time*15) % 360;
       fc.beginPath();
@@ -276,35 +408,52 @@ function drawFX() {
       fc.shadowBlur = 0;
     });
   }
+  if (mode === 5) {
+    drawBlooms(fc);
+  }
 }
 
-function drawOverlay() {
-  oc.clearRect(0,0,W,H);
-  if (handPoints.length === 0) return;
+// ---- LEFT PANEL: raw skeleton tracking only (no effects) ----
+function drawLeftOverlay() {
+  ocL.clearRect(0,0,W,H);
 
-  // Draw skeleton
-  JOINT_CONNECTIONS.forEach(([a, b]) => {
-    if (!handPoints[a] || !handPoints[b]) return;
-    const pa = handPoints[a], pb = handPoints[b];
-    oc.beginPath();
-    oc.moveTo(pa.x, pa.y);
-    oc.lineTo(pb.x, pb.y);
-    oc.strokeStyle = 'rgba(0,255,120,0.6)';
-    oc.lineWidth = 1.5;
-    oc.stroke();
-  });
+  ocL.font = '13px sans-serif';
+  ocL.fillStyle = 'lime';
+  ocL.fillText('● LIVE', 14, 22);
 
-  // Draw all landmarks
-  handPoints.forEach((pt, i) => {
-    const isTip = TIP_IDS.includes(i);
-    oc.beginPath();
-    oc.arc(pt.x, pt.y, isTip ? 7 : 4, 0, Math.PI*2);
-    oc.fillStyle = isTip ? '#ff3366' : '#ff6600';
-    oc.shadowBlur = 8;
-    oc.shadowColor = isTip ? '#ff3366' : '#ff6600';
-    oc.fill();
-    oc.shadowBlur = 0;
+  if (allHandsPoints.length === 0) return;
+
+  ocL.fillStyle = 'yellow';
+  ocL.fillText(`✋ ${allHandsPoints.length} HAND(S) DETECTED`, 14, 40);
+
+  allHandsPoints.forEach(handPoints => {
+    JOINT_CONNECTIONS.forEach(([a, b]) => {
+      if (!handPoints[a] || !handPoints[b]) return;
+      const pa = handPoints[a], pb = handPoints[b];
+      ocL.beginPath();
+      ocL.moveTo(pa.x, pa.y);
+      ocL.lineTo(pb.x, pb.y);
+      ocL.strokeStyle = 'rgba(0,255,120,0.6)';
+      ocL.lineWidth = 1.5;
+      ocL.stroke();
+    });
+
+    handPoints.forEach((pt, i) => {
+      const isTip = TIP_IDS.includes(i);
+      ocL.beginPath();
+      ocL.arc(pt.x, pt.y, isTip ? 7 : 4, 0, Math.PI*2);
+      ocL.fillStyle = isTip ? '#ff3366' : '#ff6600';
+      ocL.shadowBlur = 8;
+      ocL.shadowColor = isTip ? '#ff3366' : '#ff6600';
+      ocL.fill();
+      ocL.shadowBlur = 0;
+    });
   });
+}
+
+// Right overlay is kept empty/minimal — effects panel relies on #fx, not the skeleton
+function drawRightOverlay() {
+  ocR.clearRect(0,0,W,H);
 }
 
 // MediaPipe Hands setup
@@ -321,7 +470,7 @@ function initMediaPipe() {
       maxNumHands: 2,
       modelComplexity: 1,
       minDetectionConfidence: 0.7,
-      minTrackingConfidence: 0.6
+      minTrackingConfidence: 0.3
     });
     mpHands.onResults(onResults);
     handsReady = true;
@@ -337,48 +486,66 @@ function initMediaPipe() {
 }
 
 function onResults(results) {
-  handPoints = [];
+  allHandsPoints = [];
   fingertips = [];
-  palmCenter = null;
+  palmCenters = [];
 
-  if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
-    const lm = results.multiHandLandmarks[0]; // first hand
-    lm.forEach((pt, i) => {
-      const x = (1 - pt.x) * W; // mirror
-      const y = pt.y * H;
-      handPoints[i] = {x, y};
+  const rawLandmarks = results.multiHandLandmarks || [];
+  const rawHandedness = results.multiHandedness || [];
+  const confidentHands = [];
+  rawLandmarks.forEach((lm, i) => {
+    const score = rawHandedness[i] ? rawHandedness[i].score : 1;
+    if (score >= MIN_HANDEDNESS_SCORE) confidentHands.push(lm);
+  });
+
+  if (confidentHands.length > 0) {
+    pendingHandFrames++;
+  } else {
+    pendingHandFrames = 0;
+  }
+
+  if (pendingHandFrames >= CONFIRM_FRAMES) {
+    lastDetectionTime = performance.now();
+
+    confidentHands.forEach(lm => {
+      const handPoints = [];
+      lm.forEach((pt, i) => {
+        const x = (1 - pt.x) * W; // mirror, scaled to panel width
+        const y = pt.y * H;
+        handPoints[i] = {x, y};
+      });
+
+      allHandsPoints.push(handPoints);
+
+      TIP_IDS.forEach(id => {
+        if (handPoints[id]) fingertips.push(handPoints[id]);
+      });
+
+      if (handPoints[0]) palmCenters.push(handPoints[0]);
     });
 
-    TIP_IDS.forEach(id => {
-      if (handPoints[id]) fingertips.push(handPoints[id]);
-    });
-
-    if (handPoints[0]) palmCenter = handPoints[0];
-
-    // Spawn effects based on mode
     const hue = (hueBase + time*20) % 360;
 
     if (mode === 0) {
-      // Particles from fingertips
       fingertips.forEach(ft => spawnParticles(ft.x, ft.y, hue, pCount));
     }
 
     if (mode === 1) {
-      // Paint with index finger (tip 8)
-      const tip = handPoints[8];
-      if (tip) {
-        pc.beginPath();
-        pc.arc(tip.x, tip.y, 10, 0, Math.PI*2);
-        pc.fillStyle = `hsla(${hue},90%,65%,0.85)`;
-        pc.shadowBlur = glowAmt;
-        pc.shadowColor = `hsl(${hue},100%,70%)`;
-        pc.fill();
-        pc.shadowBlur = 0;
-      }
+      allHandsPoints.forEach(handPoints => {
+        const tip = handPoints[8];
+        if (tip) {
+          pc.beginPath();
+          pc.arc(tip.x, tip.y, 10, 0, Math.PI*2);
+          pc.fillStyle = `hsla(${hue},90%,65%,0.85)`;
+          pc.shadowBlur = glowAmt;
+          pc.shadowColor = `hsl(${hue},100%,70%)`;
+          pc.fill();
+          pc.shadowBlur = 0;
+        }
+      });
     }
 
     if (mode === 3) {
-      // Ripple from all fingertips
       fingertips.forEach((ft, i) => {
         if (Math.random() < 0.3) {
           ripples.push({ x: ft.x, y: ft.y, radius: 0, life: 1, hue: (hue + i*40)%360 });
@@ -387,19 +554,67 @@ function onResults(results) {
     }
 
     if (mode === 4) {
-      // Explode — more particles
       fingertips.forEach(ft => spawnParticles(ft.x, ft.y, hue, pCount * 4));
     }
 
-    statusEl.textContent = `✋ Hand detected — ${fingertips.length} fingertips`;
+    if (mode === 5) {
+      fingertips.forEach(ft => {
+        if (Math.random() < 0.5) spawnBlooms(ft.x, ft.y, hue, 1);
+      });
+    }
+
+    statusEl.textContent = `✋ ${allHandsPoints.length} hand(s) detected — ${fingertips.length} fingertips`;
   } else {
     statusEl.textContent = 'No hand detected — show hand to camera';
   }
 }
 
-// Camera
-let camera = null;
+// Camera — ONE stream, cloned into both video elements
 const camBtn = document.getElementById('cam-btn');
+
+let detecting = false;
+let lastSendStart = 0;
+
+async function processFrame() {
+  if (videoLeft.readyState >= 2 && !detecting) {
+    detecting = true;
+    lastSendStart = performance.now();
+    try {
+      await mpHands.send({image: videoLeft});
+    } catch (e) {
+      console.warn('MediaPipe send() failed on a frame:', e);
+    }
+    detecting = false;
+  }
+
+  requestAnimationFrame(processFrame);
+}
+
+// Independent watchdog
+setInterval(() => {
+  const now = performance.now();
+
+  if (allHandsPoints.length > 0 &&
+      lastDetectionTime > 0 &&
+      now - lastDetectionTime > STALE_TIMEOUT_MS) {
+    allHandsPoints = [];
+    fingertips = [];
+    palmCenters = [];
+    pendingHandFrames = 0;
+    statusEl.textContent = 'No hand detected — show hand to camera';
+  }
+
+  if (detecting && now - lastSendStart > 2000) {
+    detecting = false;
+  }
+}, 150);
+
+function startVideoLoop() {
+  videoLeft.play();
+  videoRight.play();
+  processFrame();
+}
+
 camBtn.addEventListener('click', async () => {
   if (!handsReady) { statusEl.textContent = 'Still loading...'; return; }
   try {
@@ -407,22 +622,24 @@ camBtn.addEventListener('click', async () => {
     const stream = await navigator.mediaDevices.getUserMedia({
       video: { width: 1280, height: 720, facingMode: 'user' }
     });
-    video.srcObject = stream;
-    video.style.opacity = camOpacity;
+
+    videoLeft.srcObject  = stream;
+    videoRight.srcObject = stream;
+    videoLeft.style.opacity  = 1;
+    videoRight.style.opacity = camOpacity;
+
     camBtn.textContent = '📷 Camera On';
     camBtn.classList.add('active');
     statusEl.textContent = 'Camera on — show your hands!';
 
-    // Feed video frames to MediaPipe
-    async function processFrame() {
-      if (video.readyState >= 2) {
-        await mpHands.send({image: video});
-      }
-      requestAnimationFrame(processFrame);
-    }
-    video.onloadedmetadata = () => { video.play(); processFrame(); };
+    resize();
 
-    // Hide hint after 5s
+    if (videoLeft.readyState >= 1) {
+      startVideoLoop();
+    } else {
+      videoLeft.onloadedmetadata = startVideoLoop;
+    }
+
     setTimeout(() => { hintEl.style.opacity = '0'; }, 5000);
   } catch(e) {
     statusEl.textContent = 'Camera denied — allow camera access';
@@ -431,13 +648,24 @@ camBtn.addEventListener('click', async () => {
 
 // Main render loop
 function loop() {
-  time += 0.01;
-  updateParticles();
-  drawFX();
-  drawOverlay();
+  try {
+    time += 0.01;
+    updateParticles();
+    updateBlooms();
+    drawFX();
+    drawLeftOverlay();
+    drawRightOverlay();
+  } catch (e) {
+    console.error('Render loop error (recovered):', e);
+    particles = [];
+    ripples = [];
+    blooms = [];
+  }
   requestAnimationFrame(loop);
 }
 
+resize();
+window.addEventListener('resize', resize);
 initMediaPipe();
 loop();
 </script>
